@@ -202,6 +202,15 @@ async def get_levels_by_name(level_name: str) -> List[dict]:
         cursor = await conn.execute("SELECT * FROM levels_cache WHERE level_name COLLATE NOCASE = ? ORDER BY position ASC", (level_name,))
         return await cursor.fetchall()
 
+async def get_levels_by_name_or_position(level_name: str, position: int) -> List[dict]:
+    async with get_db_connection() as conn:
+        cursor = await conn.execute("""
+            SELECT * FROM levels_cache
+            WHERE level_name COLLATE NOCASE = ? OR position = ?
+            ORDER BY position ASC, level_id ASC
+        """, (level_name, position))
+        return await cursor.fetchall()
+
 async def search_levels(query: str, limit: int = 10) -> List[dict]:
     async with get_db_connection() as conn:
         cursor = await conn.execute("SELECT * FROM levels_cache WHERE level_name LIKE ? ORDER BY position ASC LIMIT ?", (f"%{query}%", limit))

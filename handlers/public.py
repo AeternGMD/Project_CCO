@@ -10,7 +10,9 @@ from utils.profile_pages import split_profile_text
 from utils.display import platform_label
 from utils.record_links import LinkedText, status_label, link_status
 from services.calculator import get_leaderboard
+from handlers.pending import cmd_pending
 from database.models import get_player_by_nick, get_player_records, get_levels_by_name, get_level_by_id
+from database.models import get_levels_by_name_or_position
 
 class TryState(StatesGroup):
     resolving = State()
@@ -50,6 +52,7 @@ def filter_best_progresses(progresses, group_by_key='level_id'):
     return filtered
 
 router = Router()
+router.message.register(cmd_pending, Command("pending", ignore_case=True))
 
 @router.message(Command("start", "help", ignore_case=True))
 async def cmd_start(message: Message):
@@ -93,10 +96,12 @@ async def send_leaderboard(message_or_query, leaderboard: list, title: str, filt
     player_ids = [entry['player']['id'] for entry in page_data]
     records_by_player = await get_players_records(player_ids)
     
-    for entry in page_data:
+    for local_rank, entry in enumerate(page_data, start=start_idx + 1):
         p = entry['player']
         loc_str = "Не указан" if p['location'] == "-" else p['location']
-        text += f"{entry['rank']}. {p['nickname']} | {loc_str} | Ср. балл: {entry['score']:.2f}\n"
+        global_rank = entry['rank']
+        rank_text = str(global_rank) if filter_type == "all" else f"{local_rank} ({global_rank})"
+        text += f"{rank_text}. {p['nickname']} | {loc_str} | Ср. балл: {entry['score']:.2f}\n"
         
         records = records_by_player.get(p['id'], [])
         completions = [r for r in records if r['progress_start'] == 0 and r['progress_end'] == 100]
@@ -366,14 +371,24 @@ async def cmd_profile(message: Message):
 async def cmd_level(message: Message):
     args = message.text.split(maxsplit=1)
     if len(args) < 2:
-        await message.answer("Укажите название: /lvl Theory of Everything 2\nКавычки не нужны.")
+        await message.answer("Укажите точное название или место в Demonlist.\n"
+                             "/lvl Theory of Everything 2\n/lvl 42")
         return
-        
-    query = args[1]
-    levels = await get_levels_by_name(query)
-        
+
+    query = args[1].strip()
+    try:
+        position = int(query) if query.isdecimal() else 0
+    except ValueError:
+        position = 0
+    # The cache stores positions in a signed MySQL INT.
+    if 0 < position <= 2**31 - 1:
+        levels = await get_levels_by_name_or_position(query, position)
+    else:
+        levels = await get_levels_by_name(query)
+
     if not levels:
-        await message.answer("Уровень не найден. Проверьте название; если его нет в базе, попросите администратора обновить список.")
+        await message.answer("Уровень не найден. Проверьте название или место в Demonlist. "
+                             "Если уровень отсутствует в базе, попросите администратора обновить список.")
         return
         
     if len(levels) > 1:
@@ -383,7 +398,7 @@ async def cmd_level(message: Message):
             cb_data = LvlCallback(level_id=l['level_id']).pack()
             builder.button(text=f"Топ-{l['position']} - {l['level_name']} [{creator_str}]", callback_data=cb_data)
         builder.adjust(1)
-        await message.answer("Есть несколько уровней с таким названием. Выберите нужный:", reply_markup=builder.as_markup())
+        await message.answer("Найдено несколько уровней. Выберите нужный.", reply_markup=builder.as_markup())
         return
         
     await render_level_info(levels[0], message)
@@ -456,6 +471,9 @@ async def render_level_info(level, message_or_query):
 @router.callback_query(LvlCallback.filter())
 async def cb_lvl(query: CallbackQuery, callback_data: LvlCallback):
     lvl = await get_level_by_id(callback_data.level_id)
+    if lvl is None:
+        await query.answer("Уровень исчез из каталога. Повторите поиск через /lvl.", show_alert=True)
+        return
     await render_level_info(lvl, query)
     try:
         await query.answer()

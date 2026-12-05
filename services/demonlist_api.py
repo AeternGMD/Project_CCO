@@ -194,6 +194,34 @@ async def _update_levels(progress_callback=None) -> int:
         raise DemonlistAPIError(f"database update failed: {exc}") from exc
 
 
+async def fetch_pending_records(demonlist_id: str) -> List[Dict[str, Any]]:
+    pending = {}
+    offset = 0
+    previous_page = None
+    async with aiohttp.ClientSession(timeout=REQUEST_TIMEOUT) as session:
+        while True:
+            page = await _request_collection(
+                session, PLAYER_ENDPOINT, "records",
+                {"user_id": demonlist_id, "limit": PAGE_SIZE, "offset": offset},
+            )
+            if any(not isinstance(record, dict) for record in page):
+                raise DemonlistAPIError("Invalid record in player response")
+            if page == previous_page:
+                raise DemonlistAPIError("Repeated player records page")
+            for record in page:
+                record_id = record.get("id")
+                if record.get("status") == "waiting":
+                    if not isinstance(record_id, int):
+                        raise DemonlistAPIError("Missing or invalid waiting record ID")
+                    pending[record_id] = record
+                elif isinstance(record_id, int):
+                    pending.pop(record_id, None)
+            if len(page) < PAGE_SIZE:
+                return list(pending.values())
+            previous_page = page
+            offset += PAGE_SIZE
+
+
 async def sync_player_records(player_id: int, progress_callback=None) -> bool:
     """Synchronize accepted 100% records for one configured player."""
     player = await get_player_by_id(player_id)

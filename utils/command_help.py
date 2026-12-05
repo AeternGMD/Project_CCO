@@ -1,6 +1,13 @@
 """Static, shared command help. Examples match the handlers' actual syntax."""
 
 PUBLIC_HELP = {
+    ('pending',): (
+        '<b>/pending — реквесты на проверке в Demonlist</b>\n\n'
+        '<code>/pending blessedandro</code> — посмотреть ожидающие реквесты игрока. '
+        'Ник с пробелами вводите целиком.\n'
+        '<code>/pending</code> или <code>/pending me</code> — посмотреть свои реквесты '
+        'после привязки Telegram к профилю.'
+    ),
     ('p', 'profile', 'player'): (
         '<b>/p — профиль игрока</b>\n\n'
         '<code>/p Kwikzy</code>\n<code>/p Mr Spaced</code>\n'
@@ -21,17 +28,21 @@ PUBLIC_HELP = {
     ),
     ('tm', 'top_mobile'): (
         '<b>/tm — мобильные игроки</b>\n\n<code>/tm</code>\n\n'
-        'Игроки с платформой mob. Места указаны в общем рейтинге.\n\nТакже: /top_mobile.'
+        'Игроки с платформой mob. Сначала место в мобильном рейтинге, '
+        'в скобках — место в общем рейтинге.\n\nТакже: /top_mobile.'
     ),
     ('tl', 'top_location'): (
         '<b>/tl — рейтинг по городу</b>\n\n'
         '<code>/tl Москва</code>\n<code>/tl Нижний Тагил</code>\n\n'
-        'Кавычки не нужны. Места указаны в общем рейтинге.\n\nТакже: /top_location.'
+        'Кавычки не нужны. Сначала место в рейтинге города, '
+        'в скобках — место в общем рейтинге.\n\nТакже: /top_location.'
     ),
     ('lvl', 'level'): (
-        '<b>/lvl — карточка уровня</b>\n\n<code>/lvl Theory of Everything 2</code>\n\n'
-        'Название вводите без кавычек. Показывает место в Demonlist, автора, игровой ID, '
-        'прохождения и прогресс игроков. Если названия совпадают, появятся кнопки выбора.\n\n'
+        '<b>/lvl — карточка уровня</b>\n\n<code>/lvl Theory of Everything 2</code> — по названию.\n'
+        '<code>/lvl 42</code> — по позиции.\n\n'
+        'Если число также встречается как название или у нескольких уровней одно имя, '
+        'выберите нужный уровень кнопкой. В карточке видны место в Demonlist, автор, '
+        'игровой ID, прохождения и прогресс игроков.\n\n'
         'Также: /level.'
     ),
     ('lp', 'lvlp'): (
@@ -196,6 +207,7 @@ def help_overview(*, admin=False, root=False):
     text = (
         '<b>Geometry Dash · рейтинг игроков</b>\n\n'
         '/p — профиль и все прохождения\n'
+        '/pending — ожидающие реквесты игрока\n'
         '/top — общий рейтинг\n/tm — мобильные игроки\n/tl — рейтинг по городу\n'
         '/lvl — карточка уровня\n/lp — уровни по месту\n/try — расчёт будущего результата\n\n'
         'Примеры: <code>/p Kwikzy</code>, <code>/lvl Bloodbath</code>.\n'

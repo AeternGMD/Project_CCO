@@ -11,15 +11,33 @@ from utils.command_help import PUBLIC_HELP, ADMIN_HELP, ROOT_HELP, command_help,
 from utils.display import platform_label
 
 if 'aiomysql' not in sys.modules and importlib.util.find_spec('aiomysql') is None:
-    with patch.dict(sys.modules, {'aiomysql': types.ModuleType('aiomysql')}):
-        from handlers import public, admin
-else:
-    from handlers import public, admin
+    sys.modules['aiomysql'] = types.ModuleType('aiomysql')
+
+from handlers import public, admin
 
 from aiogram.types import Message
 
 
 class HelpTests(unittest.TestCase):
+    def test_public_help_explains_pending_requests(self):
+        self.assertIn('/pending', help_overview())
+        text = command_help('pending')
+        self.assertIn('/pending', text)
+        self.assertRegex(text.lower(), r'ожида|провер')
+        self.assertIn('me', text)
+
+    def test_level_help_gives_a_position_example(self):
+        self.assertRegex(command_help('lvl'), r'/l(?:vl|evel)\s+\d+\b')
+        self.assertEqual(command_help('lvl'), command_help('level'))
+
+    def test_filtered_top_help_explains_the_order_of_places(self):
+        for aliases, ranking in ((('tm', 'top_mobile'), 'мобильном рейтинге'),
+                                 (('tl', 'top_location'), 'рейтинге города')):
+            for command in aliases:
+                with self.subTest(command=command):
+                    self.assertIn(f'Сначала место в {ranking}, в скобках — место в общем рейтинге.',
+                                  command_help(command))
+
     def test_every_registered_command_has_help_and_all_aliases_match(self):
         registered = set()
         base = Path(__file__).resolve().parents[1]
