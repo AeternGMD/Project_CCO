@@ -209,6 +209,15 @@ class PendingTests(PublicCommandTests):
                 self.assertRegex(text, r'доступн|видим')
                 self.assertRegex(text, r'нет|не найден|\b0\b')
 
+    async def test_pd_matches_pending_for_nick_and_own_profile(self):
+        self.records = [record(1, 'waiting', 71)]
+        for args in (' Mr Spaced', ' me', ''):
+            with self.subTest(args=args):
+                full = await self.command('/pending' + args)
+                short = await self.command('/pd' + args)
+                self.assertEqual(self.texts(full.answer), self.texts(short.answer))
+                self.assertIn('71%', self.texts(short.answer)[0])
+
     async def test_profile_errors_are_distinguishable(self):
         for cmd, pattern in [('/pending Missing', r'игрок|ник'),
                              ('/pending Unlinked', r'demonlist|демонлист')]:

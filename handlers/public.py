@@ -57,7 +57,7 @@ def filter_best_progresses(progresses, group_by_key='level_id'):
     return filtered
 
 router = Router()
-router.message.register(cmd_pending, Command("pending", ignore_case=True))
+router.message.register(cmd_pending, Command("pending", "pd", ignore_case=True))
 
 @router.message(Command("start", "help", ignore_case=True))
 async def cmd_start(message: Message):
