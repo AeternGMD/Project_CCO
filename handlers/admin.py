@@ -1,5 +1,7 @@
+import asyncio
 import os
 from html import escape
+from time import monotonic
 from utils.command_help import command_help
 from aiogram import Router, F, Bot
 from aiogram.filters import Command
@@ -12,12 +14,13 @@ from database.models import (
     get_player_by_id, RecordWriteResult
 )
 from services.calculator import get_leaderboard, calculate_progress_eligibility
-from services.demonlist_api import DemonlistAPIError, LevelUpdateBusy, fetch_levels, sync_player_records
+from services.demonlist_api import DemonlistAPIError, LevelUpdateBusy, fetch_levels, sync_players_records
 from services.notifications import send_record_notification
 from config import DB_PATH
 from handlers.record_input import handle_record_command, router as record_input_router
 
 router = Router()
+_info_update_lock = asyncio.Lock()
 router.message.filter(AdminFilter())
 router.include_router(record_input_router)
 
@@ -295,6 +298,14 @@ async def cmd_unlink(message: Message):
 
 @router.message(Command("info_update", "iu", ignore_case=True))
 async def cmd_info_update(message: Message):
+    if _info_update_lock.locked():
+        await message.answer("Синхронизация уже выполняется. Дождитесь её завершения.")
+        return
+    async with _info_update_lock:
+        await _run_info_update(message)
+
+
+async def _run_info_update(message: Message):
     msg = await message.answer("Обновляю уровни из Demonlist…")
     
     async def update_progress(current, total):
@@ -323,35 +334,32 @@ async def cmd_info_update(message: Message):
         )
         return
     
-    import time
     from utils.sync_progress import record_sync_text, progress_bar
     from database.models import get_all_players
     players = [p for p in await get_all_players()
                if p['api_sync'] and p.get('demonlist_id') not in (None, '', '-')]
     total_players = len(players)
-    await msg.edit_text(record_sync_text(updated, 0, total_players), parse_mode=None)
-    last_edit = time.monotonic()
-    completed = 0
-    failed_profiles = 0
-    for p in players:
+    async def edit_record_progress(text):
+        try:
+            await msg.edit_text(text, parse_mode=None)
+        except Exception:
+            pass
 
-        async def show_record_progress(stage, current, total):
-            nonlocal last_edit
-            now = time.monotonic()
-            # One message, no more than one edit per two seconds across players.
-            # Rendering and Telegram calls are skipped entirely between edits.
-            if now - last_edit < 2:
+    await edit_record_progress(record_sync_text(updated, 0, total_players))
+    last_edit = monotonic()
+    progress_edit = None
+
+    async with asyncio.TaskGroup() as updates:
+        async def show_record_progress(completed, nickname, stage, current, total):
+            nonlocal last_edit, progress_edit
+            now = monotonic()
+            if now - last_edit < 2 or (progress_edit is not None and not progress_edit.done()):
                 return
             last_edit = now
-            try:
-                await msg.edit_text(record_sync_text(updated, completed, total_players,
-                                    p['nickname'], stage, current, total), parse_mode=None)
-            except Exception:
-                pass  # A failed progress display must not interrupt synchronization.
+            text = record_sync_text(updated, completed, total_players, nickname, stage, current, total)
+            progress_edit = updates.create_task(edit_record_progress(text))
 
-        if not await sync_player_records(p['id'], progress_callback=show_record_progress):
-            failed_profiles += 1
-        completed += 1
+        completed, failed_profiles = await sync_players_records(players, progress_callback=show_record_progress)
 
     summary = (f'Обновлено уровней: {updated}\n'
                f'Обработано игроков: {progress_bar(completed, total_players)}\n'

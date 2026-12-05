@@ -1,6 +1,13 @@
+import asyncio
+import importlib.util
+import sys
 import types
 import unittest
-from unittest.mock import AsyncMock, patch
+from collections import defaultdict
+from unittest.mock import AsyncMock, MagicMock, patch
+
+if 'aiomysql' not in sys.modules and importlib.util.find_spec('aiomysql') is None:
+    sys.modules['aiomysql'] = types.ModuleType('aiomysql')
 
 from handlers import admin
 from services import demonlist_api as api
@@ -59,22 +66,156 @@ class RecordSyncTests(unittest.IsolatedAsyncioTestCase):
         players += [dict(id=3, nickname='Disabled', api_sync=False, demonlist_id='3'),
                     dict(id=4, nickname='No ID', api_sync=True, demonlist_id='-')]
 
-        async def sync(pid, progress_callback):
+        async def sync(profiles, progress_callback):
             for i in range(101):
-                await progress_callback('records', i, 100)
-            return pid == 1
+                await progress_callback(1, 'Player2', 'records', i, 100)
+            return 2, 1
 
         with (
             patch.object(admin, 'fetch_levels', AsyncMock(return_value=1800)),
             patch('database.models.get_all_players', AsyncMock(return_value=players)),
-            patch.object(admin, 'sync_player_records', side_effect=sync) as process,
+            patch.object(admin, 'sync_players_records', side_effect=sync) as process,
+            patch.object(admin, 'monotonic', side_effect=[0, 3] + [4] * 100),
         ):
             await admin.cmd_info_update(message)
-        self.assertEqual([1, 2], [c.args[0] for c in process.await_args_list])
-        self.assertLess(msg.edit_text.await_count, 10)
+        process.assert_awaited_once()
+        self.assertEqual(players[:2], process.await_args.args[0])
+        self.assertEqual(3, msg.edit_text.await_count)
+        self.assertIn('Player2', msg.edit_text.await_args_list[-2].args[0])
         final = msg.edit_text.await_args.args[0]
         self.assertIn('2/2 · 100%', final)
         self.assertIn('Успешно: 1; с ошибкой: 1', final)
+
+    async def test_batch_shares_http_session_caps_workers_and_continues_after_failure(self):
+        players = [dict(id=i, nickname=f'Player{i}', api_sync=True, demonlist_id=str(i))
+                   for i in range(1, 7)]
+        four_started = asyncio.Event()
+        offsets = defaultdict(list)
+        session = object()
+        client = MagicMock()
+        client.__aenter__.return_value = session
+        active = peak = 0
+
+        async def get_player(player_id):
+            return players[player_id - 1]
+
+        async def request(handle, endpoint, key, params):
+            nonlocal active, peak
+            self.assertIs(session, handle)
+            self.assertEqual((api.PLAYER_ENDPOINT, 'records'), (endpoint, key))
+            profile = params['user_id']
+            offset = params['offset']
+            offsets[profile].append(offset)
+            active += 1
+            peak = max(peak, active)
+            try:
+                if active == 4:
+                    four_started.set()
+                await four_started.wait()
+                await asyncio.sleep(0)
+                if profile == '2':
+                    raise api.DemonlistAPIError('profile temporarily unavailable')
+                if profile == '1':
+                    ids = [101, 102] if offset == 0 else [103]
+                else:
+                    ids = [int(profile)]
+                return [dict(level={'id': level_id}, percent=100, status='accepted')
+                        for level_id in ids]
+            finally:
+                active -= 1
+
+        with (
+            patch.object(api.aiohttp, 'ClientSession', return_value=client) as factory,
+            patch.object(api, 'PAGE_SIZE', 2),
+            patch.object(api, 'get_player_by_id', side_effect=get_player),
+            patch.object(api, '_request_collection', side_effect=request),
+            patch.object(api, 'get_player_records', AsyncMock(return_value=[])),
+            patch.object(api, 'add_record', AsyncMock()) as add,
+            self.assertLogs(api.logger, level='ERROR'),
+        ):
+            result = await asyncio.wait_for(api.sync_players_records(players), timeout=3)
+
+        self.assertEqual((6, 1), result)
+        self.assertEqual(4, peak)
+        factory.assert_called_once()
+        client.__aenter__.assert_awaited_once()
+        client.__aexit__.assert_awaited_once()
+        self.assertEqual({'1': [0, 2], **{str(i): [0] for i in range(2, 7)}}, dict(offsets))
+        self.assertCountEqual(
+            [(1, 101), (1, 102), (1, 103), (3, 3), (4, 4), (5, 5), (6, 6)],
+            [call.args[:2] for call in add.await_args_list],
+        )
+
+    async def test_progress_edit_does_not_hold_up_sync_or_overwrite_final_summary(self):
+        edit_started = asyncio.Event()
+        sync_finished = asyncio.Event()
+        allow_edit_to_finish = asyncio.Event()
+        edits = []
+        msg = types.SimpleNamespace()
+
+        async def edit(text, **kwargs):
+            if 'Player1' in text:
+                edit_started.set()
+                await allow_edit_to_finish.wait()
+            edits.append(text)
+
+        async def sync(players, progress_callback):
+            await progress_callback(0, 'Player1', 'download', 50, None)
+            await edit_started.wait()
+            await progress_callback(0, 'Player2', 'download', 10, None)
+            sync_finished.set()
+            return 2, 0
+
+        msg.edit_text = AsyncMock(side_effect=edit)
+        message = types.SimpleNamespace(answer=AsyncMock(return_value=msg))
+        players = [dict(id=i, nickname=f'Player{i}', api_sync=True, demonlist_id=str(i))
+                   for i in (1, 2)]
+        with (
+            patch.object(admin, 'fetch_levels', AsyncMock(return_value=1800)),
+            patch('database.models.get_all_players', AsyncMock(return_value=players)),
+            patch.object(admin, 'sync_players_records', side_effect=sync),
+            patch.object(admin, 'monotonic', side_effect=[0, 3, 6]),
+        ):
+            task = asyncio.create_task(admin.cmd_info_update(message))
+            try:
+                await asyncio.wait_for(sync_finished.wait(), timeout=3)
+                self.assertFalse(task.done())
+            finally:
+                allow_edit_to_finish.set()
+                await asyncio.wait_for(task, timeout=3)
+        self.assertIn('Player1', edits[-2])
+        self.assertIn('Успешно: 2; с ошибкой: 0', edits[-1])
+        self.assertFalse(any('Player2' in text for text in edits))
+
+    async def test_second_manual_run_is_blocked_during_record_sync(self):
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        msg = types.SimpleNamespace(edit_text=AsyncMock())
+        first = types.SimpleNamespace(answer=AsyncMock(return_value=msg))
+        second = types.SimpleNamespace(answer=AsyncMock())
+        players = [dict(id=1, nickname='Player', api_sync=True, demonlist_id='1')]
+
+        async def sync(profiles, progress_callback):
+            entered.set()
+            await release.wait()
+            return 1, 0
+
+        with (
+            patch.object(admin, 'fetch_levels', AsyncMock(return_value=1800)) as levels,
+            patch('database.models.get_all_players', AsyncMock(return_value=players)),
+            patch.object(admin, 'sync_players_records', side_effect=sync),
+        ):
+            task = asyncio.create_task(admin.cmd_info_update(first))
+            try:
+                await asyncio.wait_for(entered.wait(), timeout=3)
+                await admin.cmd_info_update(second)
+                levels.assert_awaited_once()
+                self.assertIn('уже выполняется', second.answer.await_args.args[0])
+            finally:
+                release.set()
+                await asyncio.wait_for(task, timeout=3)
+            await admin.cmd_info_update(first)
+            self.assertEqual(2, levels.await_count)
 
 
 class ProgressTextTests(unittest.TestCase):

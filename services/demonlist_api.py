@@ -1,5 +1,7 @@
 import asyncio
 import logging
+from contextlib import nullcontext
+from time import perf_counter
 from typing import Any, Dict, List
 
 import aiohttp
@@ -23,6 +25,7 @@ PLAYER_ENDPOINT = f"{API_BASE_URL}/user/record/list"
 # pages avoid that broken chunked response and put a bound on each request.
 PAGE_SIZE = 50
 PAGE_WINDOW = 20
+RECORD_SYNC_CONCURRENCY = 4
 MAX_LEVELS = 5_000
 REQUEST_ATTEMPTS = 3
 UPDATE_TIMEOUT = 120
@@ -222,14 +225,36 @@ async def fetch_pending_records(demonlist_id: str) -> List[Dict[str, Any]]:
             offset += PAGE_SIZE
 
 
-async def sync_player_records(player_id: int, progress_callback=None) -> bool:
+async def sync_players_records(players: List[Dict[str, Any]], progress_callback=None) -> tuple[int, int]:
+    """Return counts of completed and failed profiles after bounded synchronization."""
+    completed = failed = 0
+    if not players:
+        return completed, failed
+
+    pending = iter(players)
+    async with aiohttp.ClientSession(timeout=REQUEST_TIMEOUT) as session:
+        async def worker():
+            nonlocal completed, failed
+            for player in pending:
+                async def report(stage, current, total):
+                    await progress_callback(completed, player['nickname'], stage, current, total)
+
+                success = await sync_player_records(
+                    player['id'], progress_callback=report if progress_callback else None,
+                    session=session,
+                )
+                completed += 1
+                if not success:
+                    failed += 1
+
+        async with asyncio.TaskGroup() as tasks:
+            for _ in range(min(RECORD_SYNC_CONCURRENCY, len(players))):
+                tasks.create_task(worker())
+    return completed, failed
+
+
+async def sync_player_records(player_id: int, progress_callback=None, *, session=None) -> bool:
     """Synchronize accepted 100% records for one configured player."""
-    player = await get_player_by_id(player_id)
-    if not player or not player["api_sync"] or player["demonlist_id"] == "-":
-        return True
-
-    demonlist_id = player["demonlist_id"]
-
     async def report(stage, current, total=None):
         if progress_callback:
             try:
@@ -238,7 +263,13 @@ async def sync_player_records(player_id: int, progress_callback=None) -> bool:
                 logger.warning('Could not report record sync progress', exc_info=True)
 
     try:
-        async with aiohttp.ClientSession(timeout=REQUEST_TIMEOUT) as session:
+        player = await get_player_by_id(player_id)
+        if not player or not player["api_sync"] or not player.get("demonlist_id") or player["demonlist_id"] == "-":
+            return True
+
+        download_start = perf_counter()
+        session_context = aiohttp.ClientSession(timeout=REQUEST_TIMEOUT) if session is None else nullcontext(session)
+        async with session_context as session:
             offset = 0
             verified_videos = {}
             received = 0
@@ -250,7 +281,7 @@ async def sync_player_records(player_id: int, progress_callback=None) -> bool:
                     PLAYER_ENDPOINT,
                     "records",
                     {
-                        "user_id": demonlist_id,
+                        "user_id": player["demonlist_id"],
                         "limit": PAGE_SIZE,
                         "offset": offset,
                     },
@@ -275,6 +306,7 @@ async def sync_player_records(player_id: int, progress_callback=None) -> bool:
                     break
                 offset += PAGE_SIZE
 
+        reconcile_start = perf_counter()
         local_records = await get_player_records(player_id)
         local_completions = {}
         for record in local_records:
@@ -293,9 +325,12 @@ async def sync_player_records(player_id: int, progress_callback=None) -> bool:
                 # A partial progress record must not block the accepted completion.
                 await add_record(player_id, level_id, 0, 100, 'Verified', video_url=video)
             await report('records', current, total)
-        logger.info('Synced player %s: %s completions, %s with YouTube links',
-                    player['nickname'], total, sum(bool(video) for video in verified_videos.values()))
+        logger.info(
+            'Synced player %s: %s completions, %s with YouTube links, download %.2fs, reconcile %.2fs',
+            player['nickname'], total, sum(bool(video) for video in verified_videos.values()),
+            reconcile_start - download_start, perf_counter() - reconcile_start,
+        )
         return True
     except Exception:
-        logger.exception("Error syncing player %s records", player["nickname"])
+        logger.exception("Error syncing records for player ID %s", player_id)
         return False
