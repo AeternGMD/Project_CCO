@@ -26,9 +26,16 @@ class HelpTests(unittest.TestCase):
         self.assertRegex(text.lower(), r'ожида|провер')
         self.assertIn('me', text)
 
-    def test_level_help_gives_a_position_example(self):
-        self.assertRegex(command_help('lvl'), r'/l(?:vl|evel)\s+\d+\b')
+    def test_level_help_points_to_lp_for_position(self):
+        text = command_help('lvl')
+        self.assertIn('/lp', text)
+        self.assertNotRegex(text, r'/l(?:vl|evel)\s+\d+\b')
         self.assertEqual(command_help('lvl'), command_help('level'))
+
+    def test_try_help_gives_position_and_mixed_examples(self):
+        text = command_help('try')
+        self.assertRegex(text, r'/try\s+(?:me\s+)?\d+')
+        self.assertRegex(text, r'/try\s+me\s+(?:\d+,\s*[^\W\d_]|[^<,]+,\s*\d+)')
 
     def test_filtered_top_help_explains_the_order_of_places(self):
         for aliases, ranking in ((('tm', 'top_mobile'), 'мобильном рейтинге'),
@@ -52,7 +59,7 @@ class HelpTests(unittest.TestCase):
                 documented.update(aliases)
                 for alias in aliases:
                     self.assertEqual(expected, command_help('/' + alias.upper() + '@bot', root=True))
-        self.assertEqual(registered - {'start', 'help'}, documented)
+        self.assertEqual(registered, documented)
 
     def test_help_is_valid_html_and_fits_in_one_telegram_message(self):
         texts = list(PUBLIC_HELP.values()) + list(ADMIN_HELP.values()) + list(ROOT_HELP.values())
@@ -70,6 +77,18 @@ class HelpTests(unittest.TestCase):
         self.assertIn('недоступна', command_help('backup'))
         self.assertIn('недоступна', command_help('add_admin', admin=True))
         self.assertIn('назначить администратора', command_help('add_admin', root=True))
+
+    def test_overview_exposes_each_command_group_for_its_audience(self):
+        for roles, sections in [
+            ({}, (PUBLIC_HELP,)),
+            ({'admin': True}, (PUBLIC_HELP, ADMIN_HELP)),
+            ({'root': True}, (PUBLIC_HELP, ADMIN_HELP, ROOT_HELP)),
+        ]:
+            with self.subTest(roles=roles):
+                overview = help_overview(**roles)
+                for section in sections:
+                    for aliases in section:
+                        self.assertRegex(overview, rf'/\b{aliases[0]}\b')
 
     def test_help_matches_backup_ban_restart_and_level_input(self):
         self.assertIn('backup.sql', command_help('backup', admin=True))
@@ -113,24 +132,6 @@ class HelpHandlerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(5, text.count('Level_'))
         self.assertNotIn('@42', text)
         self.assertNotIn('ID игрока', text)
-
-    async def test_try_looks_up_numeric_names_not_ids(self):
-        message = Mock(spec=Message)
-        message.answer = AsyncMock()
-        state = types.SimpleNamespace(clear=AsyncMock())
-        player = {'id': 42, 'nickname': 'Tester'}
-        row = dict(level_id=9, level_name='123', position=1)
-        with (
-            patch('database.models.get_ambiguous_level_names', AsyncMock(return_value=set())),
-            patch.object(public, 'get_levels_by_name', AsyncMock(return_value=[row])) as lookup,
-            patch.object(public, 'get_level_by_id', AsyncMock()) as by_id,
-            patch('services.calculator.calculate_hypothetical_score', AsyncMock(return_value=1.0)) as calculate,
-            patch('services.calculator.get_leaderboard', AsyncMock(return_value=[])),
-        ):
-            await public.process_try_query(message, state, player, ['123'], [], [], set())
-        lookup.assert_awaited_once_with('123')
-        by_id.assert_not_awaited()
-        calculate.assert_awaited_once_with(42, [9])
 
     async def test_legacy_record_path_also_uses_name_lookup(self):
         message = types.SimpleNamespace(answer=AsyncMock())

@@ -49,26 +49,27 @@ class PublicCommandTests(unittest.IsolatedAsyncioTestCase):
             self.enterContext(patch(module + '.get_db_connection', connect))
         self.bot = Mock()
 
-    async def command(self, text):
+    async def command(self, text, **context):
         message = Mock(spec=Message)
         message.text = text
         message.answer = AsyncMock()
         message.from_user = SimpleNamespace(id=730)
-        await public.router.message.trigger(message, bot=self.bot)
+        await public.router.message.trigger(message, bot=self.bot, **context)
         return message
 
     def add_level(self, level_id, name, position, creator='Author'):
         self.db.execute('INSERT INTO levels_cache VALUES (?, ?, ?, ?, NULL)',
                         (level_id, name, position, creator))
 
-    async def click(self, data, message):
+    async def click(self, data, message, **context):
         query = Mock(spec=CallbackQuery)
         query.data = data
         query.message = message
         query.from_user = message.from_user
         query.answer = AsyncMock()
         message.edit_text = AsyncMock()
-        await public.router.callback_query.trigger(query, bot=self.bot)
+        message.edit_reply_markup = AsyncMock()
+        await public.router.callback_query.trigger(query, bot=self.bot, **context)
         return query
 
     @staticmethod
@@ -77,13 +78,16 @@ class PublicCommandTests(unittest.IsolatedAsyncioTestCase):
 
 
 class LevelTests(PublicCommandTests):
-    async def test_position_opens_card_for_both_aliases(self):
+    async def test_position_is_supported_by_lp_and_not_by_lvl(self):
         self.add_level(600, 'By position', 42)
         self.add_level(42, 'By internal ID', 777)
         for alias in ('lvl', 'level'):
             with self.subTest(alias=alias):
                 m = await self.command('/' + alias + ' 42')
-                self.assertIn('By position', self.texts(m.answer)[0])
+                self.assertIn('/lp', self.texts(m.answer)[0])
+                self.assertNotIn('By position', self.texts(m.answer)[0])
+        m = await self.command('/lp 42')
+        self.assertIn('By position', self.texts(m.answer)[0])
 
     async def test_exact_names_and_unique_match(self):
         for level_id, name, pos in [(5, 'Theory of Everything 2', 17), (8, '0', 9),
@@ -94,10 +98,11 @@ class LevelTests(PublicCommandTests):
                 self.assertIn(f'{name} [Author]', self.texts(m.answer)[0])
                 self.assertIsNone(m.answer.await_args.kwargs.get('reply_markup'))
 
-    async def test_unique_position_with_surrounding_spaces(self):
+    async def test_numeric_name_takes_precedence_over_position(self):
         self.add_level(8, 'Positional', 7)
+        self.add_level(9, '007', 90)
         m = await self.command('/lvl   007   ')
-        self.assertIn('Positional', self.texts(m.answer)[0])
+        self.assertIn('007 [Author]', self.texts(m.answer)[0])
 
     async def test_conflict_buttons_select_stable_ids(self):
         self.add_level(101, '42', 81, 'Alpha')
@@ -106,13 +111,12 @@ class LevelTests(PublicCommandTests):
         m = await self.command('/lvl 42')
         keyboard = m.answer.await_args.kwargs['reply_markup'].inline_keyboard
         buttons = [b for row in keyboard for b in row]
-        self.assertEqual(3, len(buttons))
+        self.assertEqual(2, len(buttons))
         by_id = {public.LvlCallback.unpack(b.callback_data).level_id: b for b in buttons}
-        self.assertEqual({101, 102, 109}, set(by_id))
+        self.assertEqual({101, 102}, set(by_id))
         self.db.execute('UPDATE levels_cache SET position = position + 1')
         for level_id, name, pos, author in [(101, '42', 81, 'Alpha'),
-                                            (102, '42', 91, 'Beta'),
-                                            (109, 'Placed', 42, 'Gamma')]:
+                                            (102, '42', 91, 'Beta')]:
             button = by_id[level_id]
             for field in (name, str(pos), author):
                 self.assertIn(field, button.text)
@@ -135,10 +139,10 @@ class LevelTests(PublicCommandTests):
         m = await self.command('/lp 2-4')
         self.assertIn('Range member', self.texts(m.answer)[0])
 
-    async def test_usage_gives_position_and_name_examples(self):
+    async def test_usage_points_to_lp_for_position(self):
         m = await self.command('/lvl')
         text = self.texts(m.answer)[0]
-        self.assertRegex(text, r'/l(?:vl|evel)\s+\d+\b')
+        self.assertRegex(text, r'/l(?:p|vlp)\s+\d+\b')
         self.assertRegex(text, r'/l(?:vl|evel)\s+[^\W\d_]')
 
 

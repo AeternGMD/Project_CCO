@@ -1,3 +1,7 @@
+import re
+import secrets
+import shlex
+
 from aiogram import Router, F
 from aiogram.filters import Command
 from aiogram.types import Message, CallbackQuery, InlineKeyboardButton, MessageEntity
@@ -19,6 +23,7 @@ class TryState(StatesGroup):
 
 class TryResolveCallback(CallbackData, prefix="tryres"):
     level_id: int
+    choice_id: str
     
 class LvlCallback(CallbackData, prefix="lvl"):
     level_id: int
@@ -371,24 +376,16 @@ async def cmd_profile(message: Message):
 async def cmd_level(message: Message):
     args = message.text.split(maxsplit=1)
     if len(args) < 2:
-        await message.answer("Укажите точное название или место в Demonlist.\n"
-                             "/lvl Theory of Everything 2\n/lvl 42")
+        await message.answer("Укажите точное название: /lvl Theory of Everything 2.\n"
+                             "Для поиска по месту используйте /lp 42.")
         return
 
     query = args[1].strip()
-    try:
-        position = int(query) if query.isdecimal() else 0
-    except ValueError:
-        position = 0
-    # The cache stores positions in a signed MySQL INT.
-    if 0 < position <= 2**31 - 1:
-        levels = await get_levels_by_name_or_position(query, position)
-    else:
-        levels = await get_levels_by_name(query)
+    levels = await get_levels_by_name(query)
 
     if not levels:
-        await message.answer("Уровень не найден. Проверьте название или место в Demonlist. "
-                             "Если уровень отсутствует в базе, попросите администратора обновить список.")
+        await message.answer("Уровень не найден. Проверьте точное название. "
+                             "Для поиска по месту используйте /lp 42.")
         return
         
     if len(levels) > 1:
@@ -533,29 +530,31 @@ async def cmd_lvlp(message: Message):
 
 @router.message(Command("try", ignore_case=True))
 async def cmd_try(message: Message, state: FSMContext):
-    import shlex
+    await state.clear()
+    raw_parts = message.text.split(maxsplit=1)
     try:
         args = shlex.split(message.text)
     except ValueError:
         args = message.text.split()
         
-    if len(args) == 2:
+    if len(args) < 2 or (len(args) == 2 and args[1].lower() == "me"):
+        await message.answer('Укажите уровни через запятую, например /try me 42, Bloodbath.\n'
+                             'Для другого игрока: /try "Mr Spaced" 12, 42. Подробнее: /help try.')
+        return
+    raw_levels = raw_parts[1]
+    if re.fullmatch(r'\s*\d+(?:\s*,\s*\d+)*\s*', raw_levels):
+        nick = "me"
+        levels_str = raw_levels
+    elif len(args) == 2:
         nick = "me"
         levels_str = args[1]
-    elif len(args) >= 3:
-        if args[1].lower() == "me":
-            nick = "me"
-            levels_str = " ".join(args[2:])
-        else:
-            nick = args[1]
-            levels_str = " ".join(args[2:])
     else:
-        await message.answer("Рассчитайте результат: /try me Bloodbath, Tartarus\nДля другого игрока: /try \"Mr Spaced\" Bloodbath\nРекорды не сохраняются. Подробнее: /help try.")
-        return
+        nick = "me" if args[1].lower() == "me" else args[1]
+        levels_str = " ".join(args[2:])
         
     if nick == "me":
         from database.models import get_player_by_tg
-        player = await get_player_by_tg(message.from_user.id)
+        player = await get_player_by_tg(message.from_user.id) if message.from_user else None
         if not player:
             await message.answer("Telegram ещё не привязан к профилю. Укажите ник вместо me или попросите администратора привязать аккаунт.")
             return
@@ -571,6 +570,16 @@ async def cmd_try(message: Message, state: FSMContext):
     level_names = [name.strip() for name in levels_str.split(",")]
     await process_try_query(message, state, player, level_names, [], [], completed_level_ids)
 
+async def get_try_level_candidates(query: str):
+    try:
+        position = int(query) if query.isdecimal() else 0
+    except ValueError:
+        position = 0
+    # The cache stores positions in a signed MySQL INT.
+    if 0 < position <= 2**31 - 1:
+        return await get_levels_by_name_or_position(query, position)
+    return await get_levels_by_name(query)
+
 async def process_try_query(message_or_query, state: FSMContext, player, pending_names: list, new_level_ids: list, found_levels: list, completed_level_ids: set):
     from database.models import get_ambiguous_level_names
     ambiguous_names = await get_ambiguous_level_names()
@@ -580,9 +589,9 @@ async def process_try_query(message_or_query, state: FSMContext, player, pending
         if not lvl_name:
             continue
             
-        lvls = await get_levels_by_name(lvl_name)
+        lvls = await get_try_level_candidates(lvl_name)
         if not lvls:
-            text = f"Уровень «{lvl_name}» не найден. Проверьте название."
+            text = f"Уровень «{lvl_name}» не найден. Проверьте точное название или место в Demonlist."
             if hasattr(message_or_query, 'message'):
                 try:
                     await message_or_query.message.edit_text(text)
@@ -594,19 +603,22 @@ async def process_try_query(message_or_query, state: FSMContext, player, pending
             return
             
         if len(lvls) > 1:
+            choice_id = secrets.token_hex(6)
             await state.set_state(TryState.resolving)
             await state.update_data(
                 player_id=player['id'],
                 pending_names=pending_names,
                 new_level_ids=new_level_ids,
                 found_levels=found_levels,
-                completed_level_ids=list(completed_level_ids)
+                completed_level_ids=list(completed_level_ids),
+                candidate_ids=[lvl['level_id'] for lvl in lvls],
+                choice_id=choice_id,
             )
             
             builder = InlineKeyboardBuilder()
             for l in lvls:
                 creator_str = dict(l).get('creator', 'Unknown')
-                cb_data = TryResolveCallback(level_id=l['level_id']).pack()
+                cb_data = TryResolveCallback(level_id=l['level_id'], choice_id=choice_id).pack()
                 builder.button(text=f"Топ-{l['position']} - {l['level_name']} [{creator_str}]", callback_data=cb_data)
             builder.adjust(1)
             
@@ -676,17 +688,23 @@ async def process_try_query(message_or_query, state: FSMContext, player, pending
     else:
         await message_or_query.answer(text)
 
-@router.callback_query(TryResolveCallback.filter(), TryState.resolving)
+@router.callback_query(TryResolveCallback.filter())
 async def cb_try_resolve(query: CallbackQuery, callback_data: TryResolveCallback, state: FSMContext):
-    data = await state.get_data()
-    if not data:
-        return
-        
+    data = await state.get_data() if await state.get_state() == TryState.resolving.state else {}
     level_id = callback_data.level_id
+    if data.get('choice_id') != callback_data.choice_id or level_id not in data.get('candidate_ids', []):
+        await query.answer("Эта кнопка устарела. Повторите /try.", show_alert=True)
+        return
+    await state.update_data(choice_id=None)
+        
     lvl = await get_level_by_id(level_id)
     player_id = data['player_id']
     from database.models import get_player_by_id
     player = await get_player_by_id(player_id)
+    if lvl is None or player is None:
+        await state.clear()
+        await query.answer("Уровень или профиль больше недоступен. Повторите /try.", show_alert=True)
+        return
     
     from database.models import get_ambiguous_level_names
     ambiguous_names = await get_ambiguous_level_names()
@@ -715,6 +733,10 @@ async def cb_try_resolve(query: CallbackQuery, callback_data: TryResolveCallback
         await query.answer()
     except Exception:
         pass
+
+@router.callback_query(F.data.regexp(r"^tryres:\d+$"))
+async def cb_try_legacy(query: CallbackQuery):
+    await query.answer("Эта кнопка устарела. Повторите /try.", show_alert=True)
 
 @router.message()
 async def unknown_message(message: Message):
