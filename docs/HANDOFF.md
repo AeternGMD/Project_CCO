@@ -11,7 +11,7 @@
 
 ## Публикация
 
-- Репозиторий — `AeternGMD/Project_CCO`. Ветка по умолчанию — `main`. Для сборки бота используется отдельная ветка `feat/smart-record-input-hourly-sync`. Этот выпуск предназначен для обеих веток.
+- Репозиторий — `AeternGMD/Project_CCO`. Ветка по умолчанию — `main`. В локальной настройке сборки указана ветка `feat/smart-record-input-hourly-sync`. Обе ветки получают один и тот же выпуск.
 - Правки выпуска относительно прежней ветки бота `6a5317a` можно посмотреть командой `git diff 6a5317a..origin/feat/smart-record-input-hourly-sync` после `git fetch origin`. Актуальные ссылки на GitHub сверяй через `git ls-remote origin refs/heads/main refs/heads/feat/smart-record-input-hourly-sync`.
 - Спецификации — `docs/plans/pending-requests-and-level-position.md` и `docs/plans/filtered-leaderboard-ranks.md`.
 
