@@ -16,10 +16,10 @@
 
 ## Публикация и следующий шаг
 
-Push нового выпуска не подтверждён. После публикации проверить SHA обеих
-веток командой `git ls-remote origin refs/heads/main
-refs/heads/feat/smart-record-input-hourly-sync` и сверить их с утверждённым
-коммитом. Репозиторий — `AeternGMD/Project_CCO`.
+Проверка `git ls-remote origin refs/heads/main
+refs/heads/feat/smart-record-input-hourly-sync` подтвердила обе ветки на SHA
+`7dacf8e84d9233cc759b3b4d0808f3d4b212be35`. Репозиторий —
+`AeternGMD/Project_CCO`.
 
 Деплой — только по отдельной просьбе. Состояние и фактический коммит сервера
 сейчас не проверены.
