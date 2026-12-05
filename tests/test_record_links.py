@@ -128,17 +128,21 @@ class LinkHandlerTests(unittest.IsolatedAsyncioTestCase):
         add.assert_awaited_once_with(42, 2, 0, 100, 'Verified', video_url=URL)
 
     async def test_existing_completion_video_is_preserved_when_reentered_without_url(self):
-        conn = types.SimpleNamespace(execute=AsyncMock(), commit=AsyncMock())
-        conn.execute.return_value = types.SimpleNamespace(fetchone=AsyncMock(return_value={'video_url': URL}))
+        conn = types.SimpleNamespace(execute=AsyncMock(), begin=AsyncMock(),
+                                     commit=AsyncMock(), rollback=AsyncMock())
+        row = dict(completion(1), status='Verified')
+        conn.execute.return_value = types.SimpleNamespace(fetchall=AsyncMock(return_value=[row]))
 
         @asynccontextmanager
         async def connect():
             yield conn
 
         with patch.object(models, 'get_db_connection', connect):
-            await models.add_record(42, 1, 0, 100, 'Manual')
-        inserts = [c for c in conn.execute.await_args_list if 'INSERT INTO records' in c.args[0]]
-        self.assertEqual(URL, inserts[0].args[1][-1])
+            result = await models.add_record(42, 1, 0, 100, 'Manual')
+        self.assertEqual(models.RecordWriteResult.ALREADY_EXISTS, result)
+        mutations = [c for c in conn.execute.await_args_list if not c.args[0].startswith('SELECT')]
+        self.assertEqual([], mutations)
+        conn.rollback.assert_not_awaited()
 
     async def test_migration_adds_optional_column_without_deleting_records(self):
         conn = types.SimpleNamespace(execute=AsyncMock(), commit=AsyncMock())

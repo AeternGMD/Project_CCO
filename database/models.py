@@ -1,4 +1,5 @@
 from typing import List, Optional, Dict, Any
+from enum import Enum
 from database.connection import get_db_connection
 
 # --- Admin Operations ---
@@ -220,47 +221,66 @@ async def get_levels_with_victors(start_pos: int, end_pos: int) -> List[dict]:
 
 # --- Record Operations ---
 
-async def add_record(player_id: int, level_id: int, progress_start: int, progress_end: int, status: str, video_url=None):
+
+class RecordWriteResult(Enum):
+    ADDED = 'added'
+    ALREADY_EXISTS = 'already_exists'
+    COVERED = 'covered'
+    VIDEO_UPDATED = 'video_updated'
+
+
+async def add_record(player_id: int, level_id: int, progress_start: int, progress_end: int, status: str, video_url=None) -> RecordWriteResult:
     from utils.record_links import youtube_url
     video_url = youtube_url(video_url)
     async with get_db_connection() as conn:
-        if video_url:
-            await conn.execute(
-                "UPDATE records SET video_url = ? WHERE player_id = ? AND level_id = ? "
-                "AND progress_start = ? AND progress_end = ?",
-                (video_url, player_id, level_id, progress_start, progress_end),
-            )
-            await conn.commit()
-        if video_url is None:
+        await conn.begin()
+        try:
+            # Lock the player even when no records exist yet. Concurrent manual
+            # and API writes for this player then check the committed result.
+            await conn.execute("SELECT id FROM players WHERE id = ? FOR UPDATE", (player_id,))
             cursor = await conn.execute(
-                "SELECT video_url FROM records WHERE player_id = ? AND level_id = ? "
-                "AND progress_start = ? AND progress_end = ? AND video_url IS NOT NULL LIMIT 1",
-                (player_id, level_id, progress_start, progress_end),
+                "SELECT * FROM records WHERE player_id = ? AND level_id = ? FOR UPDATE",
+                (player_id, level_id),
             )
-            previous = await cursor.fetchone()
-            if previous:
-                video_url = youtube_url(previous['video_url'])
-        # If progress is 100%, delete old records for this level
-        if progress_start == 0 and progress_end == 100:
-            await conn.execute("DELETE FROM records WHERE player_id = ? AND level_id = ?", (player_id, level_id))
-        else:
-            if progress_start == 0:
-                cursor = await conn.execute("SELECT id FROM records WHERE player_id = ? AND level_id = ? AND progress_start = 0 AND progress_end >= ?", (player_id, level_id, progress_end))
-                if await cursor.fetchone():
-                    return
+            records = await cursor.fetchall()
+            exact = [r for r in records if r['progress_start'] == progress_start
+                     and r['progress_end'] == progress_end]
+            if exact:
+                video_changed = False
+                for record in exact:
+                    if video_url and video_url != youtube_url(record.get('video_url')):
+                        await conn.execute("UPDATE records SET video_url = ? WHERE id = ?", (video_url, record['id']))
+                        video_changed = True
+                    if status == 'Verified' and record['status'] != 'Verified':
+                        await conn.execute("UPDATE records SET status = ? WHERE id = ?", (status, record['id']))
+                await conn.commit()
+                return RecordWriteResult.VIDEO_UPDATED if video_changed else RecordWriteResult.ALREADY_EXISTS
+
+            for record in records:
+                start, end = record['progress_start'], record['progress_end']
+                if ((start == 0 and end == 100)
+                        or (start == progress_start == 0 and end >= progress_end)
+                        or (end == progress_end == 100 and start <= progress_start)):
+                    await conn.commit()
+                    return RecordWriteResult.COVERED
+
+            if progress_start == 0 and progress_end == 100:
+                await conn.execute("DELETE FROM records WHERE player_id = ? AND level_id = ?", (player_id, level_id))
+            elif progress_start == 0:
                 await conn.execute("DELETE FROM records WHERE player_id = ? AND level_id = ? AND progress_start = 0 AND progress_end < ?", (player_id, level_id, progress_end))
             elif progress_end == 100:
-                cursor = await conn.execute("SELECT id FROM records WHERE player_id = ? AND level_id = ? AND progress_end = 100 AND progress_start <= ?", (player_id, level_id, progress_start))
-                if await cursor.fetchone():
-                    return
                 await conn.execute("DELETE FROM records WHERE player_id = ? AND level_id = ? AND progress_end = 100 AND progress_start > ?", (player_id, level_id, progress_start))
-        
-        await conn.execute('''
-            INSERT INTO records (player_id, level_id, progress_start, progress_end, status, video_url)
-            VALUES (?, ?, ?, ?, ?, ?)
-        ''', (player_id, level_id, progress_start, progress_end, status, video_url))
-        await conn.commit()
+
+            await conn.execute('''
+                INSERT INTO records (player_id, level_id, progress_start, progress_end, status, video_url)
+                VALUES (?, ?, ?, ?, ?, ?)
+            ''', (player_id, level_id, progress_start, progress_end, status, video_url))
+            await conn.commit()
+        except BaseException:
+            await conn.rollback()
+            raise
     mark_leaderboard_dirty()
+    return RecordWriteResult.ADDED
 
 async def get_player_records(player_id: int) -> List[dict]:
     async with get_db_connection() as conn:

@@ -57,11 +57,11 @@ async def send_record_notification(
     if new_place is not None and old_place != new_place:
             neighbors_text = []
             
-            above_entry = next((item for item in new_leaderboard if item['rank'] == new_place - 1), None)
+            above_entry = next((item for item in new_leaderboard if item['rank'] == new_place + 1), None)
             if above_entry:
                 neighbors_text.append(f"🔼 Выше: {above_entry['player']['nickname']}")
                 
-            below_entry = next((item for item in new_leaderboard if item['rank'] == new_place + 1), None)
+            below_entry = next((item for item in new_leaderboard if item['rank'] == new_place - 1), None)
             if below_entry:
                 neighbors_text.append(f"🔽 Ниже: {below_entry['player']['nickname']}")
                 

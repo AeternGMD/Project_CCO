@@ -9,7 +9,7 @@ from utils.filters import AdminFilter
 from database.models import (
     add_player, get_player_by_nick, delete_player, update_player,
     get_level_by_id, get_levels_by_name, add_record, delete_record,
-    get_player_by_id
+    get_player_by_id, RecordWriteResult
 )
 from services.calculator import get_leaderboard, calculate_progress_eligibility
 from services.demonlist_api import DemonlistAPIError, LevelUpdateBusy, fetch_levels, sync_player_records
@@ -211,7 +211,7 @@ async def process_record_action(message: Message, action: str, player_id: int, l
                 return
                 
                 
-        await add_record(player_id, level_id, progress_start, progress_end, "Manual", video_url=video_url)
+        result = await add_record(player_id, level_id, progress_start, progress_end, "Manual", video_url=video_url)
         
         creator_str = dict(level).get('creator', 'Unknown')
         
@@ -220,7 +220,17 @@ async def process_record_action(message: Message, action: str, player_id: int, l
         else:
             prog_str = f"{progress_end}%"
             
-        await message.answer(f"✅ {player['nickname']} · {level['level_name']} [{creator_str}] · {prog_str} — записано.")
+        record_text = f"{player['nickname']} · {level['level_name']} [{creator_str}] · {prog_str}"
+        if result == RecordWriteResult.ALREADY_EXISTS:
+            await message.answer(f"{record_text} — уже зачтено.")
+            return
+        if result == RecordWriteResult.COVERED:
+            await message.answer(f"{record_text} — уже есть лучший результат или полное прохождение.")
+            return
+        if result == RecordWriteResult.VIDEO_UPDATED:
+            await message.answer(f"{record_text} — уже зачтено, ссылка на видео обновлена.")
+            return
+        await message.answer(f"✅ {record_text} — записано.")
         
         # Notify globally if it's a new 100% completion
         if progress_end == 100:
