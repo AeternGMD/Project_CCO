@@ -16,6 +16,10 @@
 
 ## Публикация и следующий шаг
 
+Выпуск `563cff4` добавил `/pd` как псевдоним `/pending`. Прошли все 103
+теста, включая ввод по нику, с `me` и без аргументов. GitHub подтвердил
+коммит в `main` и в ветке сборки бота.
+
 Проверка `git ls-remote origin refs/heads/main
 refs/heads/feat/smart-record-input-hourly-sync` подтвердила обе ветки на SHA
 `7dacf8e84d9233cc759b3b4d0808f3d4b212be35`. Репозиторий —
@@ -29,5 +33,6 @@ refs/heads/feat/smart-record-input-hourly-sync` подтвердила обе в
 2. Пересобрать только сервис `bot` через Deploy или через
    `docker compose up -d --build bot` в серверном проекте. Сохранить данные MariaDB.
 3. Проверить `docker compose logs --tail=100 bot` и команды
-   `/try me 12, Bloodbath`, `/lvl Bloodbath`, `/lp 42` и `/help try`.
+   `/try me 12, Bloodbath`, `/lvl Bloodbath`, `/lp 42`, `/help try` и
+   `/pd blessedandro`.
    Записать сюда развёрнутый коммит и результаты.
